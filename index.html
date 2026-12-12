@@ -773,6 +773,61 @@
     const contractByDay = { 'Mon': 3, 'Tue': 3, 'Wed': 3, 'Thu': 3, 'Fri': 2, 'Sat': 0, 'Sun': 0 };
     const dayNames = ['Dom', 'Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab'];
 
+    // ── Festività ─────────────────────────────────────────────────────────
+    // Nei giorni festivi la babysitter non deve lavorare: 0 ore contrattuali,
+    // nessun giorno "Mancante". Le date sono calcolate per ogni anno (Pasquetta è mobile).
+    // Patrono locale: Roma = Santi Pietro e Paolo (29/06). Cambiare qui se ci si trasferisce.
+    const PATRONO = { month: 6, day: 29, name: 'Santi Pietro e Paolo (patrono di Roma)' };
+
+    function easterSunday(year) {
+      // Algoritmo di Meeus/Jones/Butcher (calendario gregoriano)
+      const a = year % 19, b = Math.floor(year / 100), c = year % 100;
+      const d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25);
+      const g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30;
+      const i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7;
+      const m = Math.floor((a + 11 * h + 22 * l) / 451);
+      const month = Math.floor((h + l - 7 * m + 114) / 31), day = ((h + l - 7 * m + 114) % 31) + 1;
+      return { month, day };
+    }
+
+    const _holidayCache = {};
+    function italianHolidays(year) {
+      if (_holidayCache[year]) return _holidayCache[year];
+      const key = (m, d) => `${year}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const list = {
+        [key(1, 1)]: 'Capodanno',
+        [key(1, 6)]: 'Epifania',
+        [key(4, 25)]: 'Festa della Liberazione',
+        [key(5, 1)]: 'Festa del Lavoro',
+        [key(6, 2)]: 'Festa della Repubblica',
+        [key(8, 15)]: 'Ferragosto',
+        [key(11, 1)]: 'Ognissanti',
+        [key(12, 8)]: 'Immacolata Concezione',
+        [key(12, 25)]: 'Natale',
+        [key(12, 26)]: 'Santo Stefano'
+      };
+      // San Francesco d'Assisi: festività nazionale dal 2026
+      if (year >= 2026) list[key(10, 4)] = "San Francesco d'Assisi";
+      const e = easterSunday(year);
+      const monday = new Date(Date.UTC(year, e.month - 1, e.day + 1));
+      list[key(monday.getUTCMonth() + 1, monday.getUTCDate())] = "Lunedì dell'Angelo (Pasquetta)";
+      if (PATRONO) list[key(PATRONO.month, PATRONO.day)] = PATRONO.name;
+      return (_holidayCache[year] = list);
+    }
+
+    // dateStr: 'YYYY-MM-DD' → nome della festività, oppure null
+    function holidayName(dateStr) {
+      if (!dateStr) return null;
+      return italianHolidays(parseInt(dateStr.slice(0, 4)))[dateStr.slice(0, 10)] || null;
+    }
+
+    // Ore contrattuali del giorno: 0 nel weekend e nei festivi
+    function contractHoursFor(dateStr) {
+      if (holidayName(dateStr)) return 0;
+      const dayKey = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(dateStr + 'T00:00:00').getDay()];
+      return contractByDay[dayKey];
+    }
+
     function normalizeDate(d) {
       // Assicura sempre formato YYYY-MM-DD. Google Sheets salva UTC, +1 giorno per fuso italiano
       if (!d) return '';
@@ -1199,8 +1254,9 @@
       const dayIndex = date.getDay();
       const dayName = dayNames[dayIndex];
       const dayKey = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][dayIndex];
-      const contract = contractByDay[dayKey];
-      document.getElementById('day-label').textContent = dayName;
+      const contract = contractHoursFor(dateStr);
+      const festa = holidayName(dateStr);
+      document.getElementById('day-label').textContent = festa ? `${dayName} · festivo (${festa})` : dayName;
       document.getElementById('contract-hours').textContent = contract + ' ore';
     }
 
@@ -1288,7 +1344,7 @@
       const date = new Date(dateStr + 'T00:00:00');
       const dayIndex = date.getDay();
       const dayKey = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][dayIndex];
-      const contractHours = contractByDay[dayKey];
+      const contractHours = contractHoursFor(dateStr);
       const extraHours = calculateExtraHoursWithCompensation(dateStr, hoursInput, contractHours);
 
       const ore = {
@@ -1977,6 +2033,8 @@
         if (dateStr < '2026-09-08') continue;
 
         const recs = recordsByDate[dateStr] || [];
+        // Festivo senza registrazioni: non è un giorno mancante
+        if (recs.length === 0 && holidayName(dateStr)) continue;
         const isFuture = dateStr > today;
 
         // Per giorni futuri: mostra solo se c'è una registrazione (es. ferie pianificate)
@@ -2273,6 +2331,20 @@
       return `W${String(w).padStart(2,'0')}-${month}-${String(y).slice(-2)}`;
     }
 
+    function calculateContractHoursForWeek(weekStr) {
+      // 14 ore settimanali (lun-gio 3 h, ven 2 h), meno i giorni festivi
+      const [year, week] = weekStr.split('-W');
+      const start = getISOWeekStartDate(parseInt(year), parseInt(week));
+      let tot = 0;
+      for (let i = 0; i < 7; i++) {
+        const d = new Date(start);
+        d.setUTCDate(start.getUTCDate() + i);
+        const ds = d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' + String(d.getUTCDate()).padStart(2, '0');
+        tot += contractHoursFor(ds);
+      }
+      return tot;
+    }
+
     function getRecordsForWeek(records, weekStr) {
       const [year, week] = weekStr.split('-W');
       const y = parseInt(year);
@@ -2311,7 +2383,9 @@
       let workDays = 0;
       for (let d = 1; d <= lastDay.getDate(); d++) {
         const dayOfWeek = new Date(y, m, d).getDay();
-        if (dayOfWeek !== 0 && dayOfWeek !== 6) { // esclude sabato (6) e domenica (0)
+        const dateStr = `${year}-${month}-${String(d).padStart(2, '0')}`;
+        // esclude sabato (6), domenica (0) e festivi
+        if (dayOfWeek !== 0 && dayOfWeek !== 6 && !holidayName(dateStr)) {
           workDays++;
         }
       }
@@ -2341,7 +2415,7 @@
         let actual = 0;
         
         if (period.includes('W')) {
-          contract = 14;
+          contract = calculateContractHoursForWeek(period);
           const records = getRecordsForWeek(approved, period);
           actual = records.reduce((sum, r) => sum + (r.hours || 0), 0);
         } else {
